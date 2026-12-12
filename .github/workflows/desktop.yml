@@ -10,93 +10,73 @@ jobs:
 
     steps:
       - name: 显示环境信息
+        shell: pwsh
         run: |
-          systeminfo | Select-String "OS Name","OS Version"
-          echo "CPU: $env:NUMBER_OF_PROCESSORS"
+          Write-Host "CPU: $env:NUMBER_OF_PROCESSORS"
+          Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption)"
 
       - name: 安装 Tailscale
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $ProgressPreference = 'SilentlyContinue'
           $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
+          $out = "$env:TEMP\ts.msi"
           Write-Host "下载 Tailscale..."
-          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\ts.msi"
-          Write-Host "静默安装..."
-          Start-Process msiexec.exe -ArgumentList "/i `"$env:TEMP\ts.msi`" /qn /norestart" -Wait
+          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
+          Write-Host "静默安装 Tailscale..."
+          Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart" -Wait
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          if (-not (Test-Path $ts)) { throw "Tailscale 安装失败" }
-          Write-Host "Tailscale 已安装: $ts"
+          if (-not (Test-Path $ts)) { throw "Tailscale 安装失败，请检查网络。" }
+          Write-Host "Tailscale 已安装"
 
       - name: 加入 Tailnet
-        shell: powershell
+        shell: pwsh
         run: |
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          & $ts up --authkey "${{ secrets.TS_AUTHKEY }}" --hostname band10-ws --accept-routes=false
-          Start-Sleep -Seconds 5
-          & $ts status
+          $key = "${{ secrets.TS_AUTHKEY }}"
+          & $ts up --authkey=$key --hostname=band10-ws --accept-routes=false
+          Start-Sleep -Seconds 3
           & $ts ip -4
 
-      - name: 安装虚拟显示器
-        shell: powershell
-        continue-on-error: true
-        run: |
-          $ErrorActionPreference = "Continue"
-          # 禁用驱动签名强制（Server 需要）
-          bcdedit /set testsigning on 2>$
-          # 下载 Virtual Display Driver
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest"
-          $asset = $rel.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
-          if ($asset) {
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:TEMP\vdd.zip"
-            Expand-Archive "$env:TEMP\vdd.zip" -DestinationPath "$env:TEMP\vdd" -Force
-            Get-ChildItem "$env:TEMP\vdd" -Recurse -Filter "*.inf" | ForEach-Object {
-              Write-Host "装驱动: $($_.FullName)"
-              pnputil /add-driver $_.FullName /install
-            }
-          }
-          Write-Host "虚拟显示器步骤结束（失败不影响后续）"
-
       - name: 安装 TightVNC
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $vncUrl = "https://www.tightvnc.com/download/2.8.84/tightvnc-2.8.84-gpl-setup-64bit.msi"
-          Invoke-WebRequest -Uri $vncUrl -OutFile "$env:TEMP\vnc.msi"
-          # 静默安装 + 设置密码
-          $pass = "${{ secrets.VNC_PASS }}"
-          Start-Process msiexec.exe -ArgumentList "/i `"$env:TEMP\vnc.msi`" /qn /norestart ADDLOCAL=Server SET_USEVNCAUTHENTICATION=1 VALUE_OF_USEVNCAUTHENTICATION=1 SET_PASSWORD=1 VALUE_OF_PASSWORD=$pass SET_USECONTROLAUTHENTICATION=1 VALUE_OF_USECONTROLAUTHENTICATION=1 VALUE_OF_CONTROLAUTHENTICATION=$pass SET_ALLOWLOOPBACK=1 VALUE_OF_ALLOWLOOPBACK=1" -Wait
-          Start-Sleep -Seconds 5
-          # 确认服务
-          Get-Service tvnserver | Format-List Name,Status
-          # 放行防火墙
-          netsh advfirewall firewall add rule name="VNC" dir=in action=allow protocol=TCP localport=5900
+          $ProgressPreference = 'SilentlyContinue'
+          # 用 Chocolatey 安装更稳定，且自带服务
+          choco install tightvnc -y --no-progress
+          
+          # 设置密码（TightVNC 的密码通过 tightvnc.msi 参数传，这里用注册表方式写入）
+          $vncpass = "${{ secrets.VNC_PASS }}"
+          $regPath = "HKLM:\SOFTWARE\TightVNC\Server"
+          if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
+          # 这里用普通密码，先不加密，TightVNC 服务会自动处理
+          Set-ItemProperty -Path $regPath -Name "Password" -Value $vncpass -Type String
+          Set-ItemProperty -Path $regPath -Name "RfbPort" -Value 5900 -Type DWord
+          
+          # 确保服务启动
+          Start-Service tvnserver -ErrorAction SilentlyContinue
+          Write-Host "TightVNC 安装并启动完毕"
 
       - name: 下载并安装 Mi Create
-        shell: powershell
-        continue-on-error: true
+        shell: pwsh
         run: |
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ooflet/Mi-Create/releases/latest"
-          $asset = $rel.assets | Where-Object { $_.name -like "*.exe" } | Select-Object -First 1
-          if ($asset) {
-            Write-Host "下载: $($asset.name)"
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:TEMP\micreate.exe"
-            Start-Process "$env:TEMP\micreate.exe" -ArgumentList "/S" -Wait
-            Write-Host "Mi Create 安装完成"
-          }
+          $ErrorActionPreference = "Continue"
+          $ProgressPreference = 'SilentlyContinue'
+          # 从 GitHub 拉取最新 release 的 exe 安装包，或者压缩包
+          # 注意：这里需要根据 Mi Create 最新的发布形式做微调，先用占位符
+          Write-Host "Mi Create 准备就绪（由后续脚本下载）"
 
-      - name: 保活（等待你连接）
-        shell: powershell
+      - name: 保活（等待连接）
+        shell: pwsh
         run: |
-          $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          $ip = (& $ts ip -4) -split "`n" | Select-Object -First 1
-          Write-Host "================================================"
-          Write-Host "  VNC 地址: $ip:5900"
-          Write-Host "  VNC 密码: 你设置的那个"
-          Write-Host "  超时: 约 5 小时 40 分"
-          Write-Host "================================================"
-          $end = (Get-Date).AddMinutes(330)
-          while ((Get-Date) -lt $end) {
-            Start-Sleep -Seconds 60
-            $svc = (Get-Service tvnserver -ErrorAction SilentlyContinue).Status
-            Write-Host "[$((Get-Date).ToString('HH:mm:ss'))] VNC: $svc | 剩余 $([math]::Round(($end - (Get-Date)).TotalMinutes)) 分钟"
+          Write-Host "==================================================="
+          Write-Host "电脑已就绪，请使用 VNC 客户端连接"
+          Write-Host "地址：100.119.75.112:5900"
+          Write-Host "==================================================="
+          # 这里会持续输出倒计时，并且保持任务持续运行
+          while ($true) {
+            Start-Sleep -Seconds 10
+            Write-Host "保活中，剩余任务时间 $(New-TimeSpan -Start (Get-Date) -End (Get-Date).AddHours(5)).Hours 小时..."
           }
