@@ -9,43 +9,81 @@ jobs:
     timeout-minutes: 340
 
     steps:
-      - name: 安装 Tailscale 并加入
+      - name: 显示环境信息
         shell: pwsh
         run: |
+          Write-Host "CPU: $env:NUMBER_OF_PROCESSORS"
+          Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption)"
+
+      - name: 安装 Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
           $ProgressPreference = 'SilentlyContinue'
           $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
           $out = "$env:TEMP\ts.msi"
+          Write-Host "下载 Tailscale..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
           Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart" -Wait
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          $key = "${{ secrets.TS_AUTHKEY }}"
-          & $ts up --authkey=$key --hostname=band10-ws --accept-routes=false
-          Start-Sleep -Seconds 5
-          Write-Host "Tailscale IP: $(& $ts ip -4)"
+          if (-not (Test-Path $ts)) { throw "Tailscale 安装失败" }
+          Write-Host "Tailscale 已安装"
 
-      - name: 下载并运行 Utterly VNC
+      - name: 加入 Tailnet
         shell: pwsh
         run: |
-          $ProgressPreference = 'SilentlyContinue'
-          # Utterly 是一个超轻量 VNC 服务端，单文件，密码命令行直传
-          $url = "https://github.com/utterly/utterly/releases/latest/download/utterly-windows-amd64.exe"
-          $out = "C:\utterly.exe"
-          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          $vncpass = "${{ secrets.VNC }}"
-          # 后台启动 Utterly，监听 5900，密码直传
-          Start-Process $out -ArgumentList "-listen", "5900", "-password", $vncpass -WindowStyle Hidden
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          $key = "${{ secrets.TS_AUTHKEY }}"
+          Write-Host "authkey 长度: $($key.Length)"
+          & $ts up --authkey=$key --hostname=band10-ws --accept-routes=false
           Start-Sleep -Seconds 5
+          $ips = & $ts ip -4
+          Write-Host "本机 Tailscale IP: $ips"
+
+      - name: 安装 TigerVNC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $ProgressPreference = 'SilentlyContinue'
+          $url = "https://sourceforge.net/projects/tigervnc/files/stable/1.13.1/tigervnc64-1.13.1.exe/download"
+          $out = "$env:TEMP\tigervnc.exe"
+          Write-Host "下载 TigerVNC..."
+          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
+          Start-Process $out -ArgumentList "/S" -Wait
+          Write-Host "TigerVNC 已安装"
+
+      - name: 设置 VNC 密码并启动
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $vncpass = "${{ secrets.VNC_PASS }}"
+          Write-Host "VNC 密码长度: $($vncpass.Length)"
+          
+          # 生成密码文件（TigerVNC 用户态用这个，服务态也用这个）
+          $vncDir = "C:\Program Files\TigerVNC"
+          $passFile = "C:\Users\runneradmin\vnc.passwd"
+          
+          # 用管道喂密码给 vncpasswd（两次输入确认）
+          ($vncpass + "`n" + $vncpass + "`n") | & "$vncDir\vncpasswd.exe" "$passFile"
+          
+          # 启动 winvnc（用户态，直接抓当前 runneradmin 桌面）
+          Start-Process "$vncDir\winvnc.exe" -ArgumentList "-PasswordFile `"$passFile`" -SecurityTypes VncAuth -rfbport 5900" -WindowStyle Hidden
+          
+          Start-Sleep -Seconds 5
+          Write-Host "=== 5900 端口状态 ==="
           netstat -an | Select-String "5900"
 
-      - name: 保活
+      - name: 输出连接信息并保活
         shell: pwsh
         run: |
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           $ips = & $ts ip -4
           Write-Host "==================================================="
-          Write-Host "VNC 就绪，地址: $ips :5900"
+          Write-Host "VNC 已就绪"
+          Write-Host "地址: $ips :5900"
+          Write-Host "密码: 你 Secret VNC_PASS 里设置的那个"
           Write-Host "==================================================="
           while ($true) {
             Start-Sleep -Seconds 30
-            Write-Host "保活中..."
+            Write-Host "保活中... $(Get-Date -Format 'HH:mm:ss')"
           }
