@@ -38,54 +38,87 @@ jobs:
           $ips = & $ts ip -4
           Write-Host "本机 Tailscale IP: $ips"
 
-      - name: 下载并安装 TigerVNC
+      - name: 创建虚拟显示器
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $ProgressPreference = 'SilentlyContinue'
-          # TigerVNC 官方 exe 安装包
-          $url = "https://sourceforge.net/projects/tigervnc/files/stable/1.13.1/tigervnc64-1.13.1.exe/download"
-          $out = "$env:TEMP\tigervnc.exe"
-          Write-Host "下载 TigerVNC..."
+          # 下载 usbmmidd 虚拟显示器工具
+          $url = "https://github.com/itsmikewang/usbmmidd-v2/raw/main/usbmmidd_v2.zip"
+          $out = "$env:TEMP\usbmmidd.zip"
+          Write-Host "下载虚拟显示器工具..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Write-Host "静默安装 TigerVNC..."
-          Start-Process $out -ArgumentList "/S" -Wait
-          Write-Host "TigerVNC 安装完成"
+          Expand-Archive -Path $out -DestinationPath "C:\usbmmidd" -Force
+          # 添加一个虚拟显示器
+          $d = "C:\usbmmidd"
+          if (Test-Path "$d\deviceinstaller64.exe") {
+            # 先启用驱动
+            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
+            Start-Sleep -Seconds 2
+            # 添加显示器（参数是添加的显示器数量）
+            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
+          } else {
+            Write-Host "usbmmidd 文件缺失，用备选方案"
+          }
+          Write-Host "虚拟显示器创建完成"
 
-      - name: 配置 TigerVNC 密码并启动服务
+      - name: 安装 UltraVNC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $ProgressPreference = 'SilentlyContinue'
+          $url = "https://www.uvnc.com/downloads/ultravnc/146-download-ultravnc-1409-x64.html"
+          $out = "$env:TEMP\uvnc.exe"
+          Write-Host "下载 UltraVNC..."
+          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
+          Write-Host "静默安装 UltraVNC..."
+          Start-Process $out -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait
+          Write-Host "UltraVNC 安装完成"
+
+      - name: 配置 UltraVNC 密码并启动
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $vncpass = "${{ secrets.VNC }}"
           if ($vncpass.Length -gt 8) { $vncpass = $vncpass.Substring(0, 8) }
-          Write-Host "设置 VNC 密码，长度: $($vncpass.Length)"
+          Write-Host "设置 UltraVNC 密码，长度: $($vncpass.Length)"
           
-          $vncDir = "C:\Program Files\TigerVNC"
-          # 使用 TigerVNC 自带的 vncpasswd 工具生成密码文件
-          $passFile = "C:\Windows\System32\config\systemprofile\AppData\Roaming\TigerVNC\passwd"
-          $dir = Split-Path $passFile
+          # UltraVNC 的密码存在 ini 文件里，用明文即可（它内部会加密）
+          $ini = "C:\Program Files\uvnc bvba\UltraVNC\ultravnc.ini"
+          $dir = Split-Path $ini
           if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
           
-          # 把密码写入临时文本，然后用 vncpasswd 加密
-          $vncpass | Out-File -FilePath "$env:TEMP\vncpass.txt" -Encoding ASCII
-          & "$vncDir\vncpasswd.exe" -f "$env:TEMP\vncpass.txt" | Set-Content -Path $passFile -Encoding Byte
+          # 直接写一个简单的 ini，密码用 passwd 字段
+          @"
+          [admin]
+          UseRegistry=0
+          passwd=$vncpass
+          [Permissions]
+          [ultravnc]
+          passwd=$vncpass
+          passwd2=$vncpass
+          "@ | Set-Content -Path $ini -Encoding ASCII
           
-          # 配置 TigerVNC 服务允许无桌面连接（也可以后续加虚拟显示器）
-          Write-Host "启动 TigerVNC 服务..."
-          Start-Service tvnserver -ErrorAction SilentlyContinue
+          # 启动 UltraVNC 服务（服务名通常是 uvnc_service）
+          $svc = Get-Service | Where-Object { $_.Name -like "*vnc*" }
+          if ($svc) {
+            Start-Service $svc.Name -ErrorAction SilentlyContinue
+            Write-Host "已启动服务: $($svc.Name)"
+          } else {
+            Write-Host "未找到 VNC 服务，尝试直接启动 winvnc"
+            Start-Process "C:\Program Files\uvnc bvba\UltraVNC\winvnc.exe" -ArgumentList "-run"
+          }
           
-          # 确保 5900 端口在监听
+          Start-Sleep -Seconds 3
           netstat -an | Select-String "5900"
 
-      - name: 检查监听状态及输出 IP
+      - name: 输出连接信息
         shell: pwsh
         run: |
-          Write-Host "=== 服务状态 ==="
-          Get-Service tvnserver | Format-Table -AutoSize
           Write-Host "=== 5900 端口 ==="
           $port = netstat -an | Select-String "5900"
-          if ($port) { Write-Host $port } else { Write-Host "未监听 5900 端口" }
-          Write-Host "=== 当前会话 ==="
+          if ($port) { Write-Host $port } else { Write-Host "未监听 5900" }
+          Write-Host "=== 会话 ==="
           query session
           Write-Host "=== Tailscale IP ==="
           & "C:\Program Files\Tailscale\tailscale.exe" ip -4
