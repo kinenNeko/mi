@@ -50,26 +50,26 @@ jobs:
           $out = "$env:TEMP\vnc.msi"
           Write-Host "下载 TightVNC..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          # 注意这里，VNC 密码用的姓名跟你 GitHub Secret 对应，现在写的是 VNC
           $vncpass = "${{ secrets.VNC }}"
           Write-Host "安装 TightVNC 并设置密码..."
           Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart ADDLOCAL=Server SET_USEVNCAUTHENTICATION=1 VALUE_OF_USEVNCAUTHENTICATION=1 SET_PASSWORD=1 VALUE_OF_PASSWORD=$vncpass SET_USECONTROLAUTHENTICATION=1 VALUE_OF_CONTROLAUTHENTICATION=1 SET_CONTROLPASSWORD=1 VALUE_OF_CONTROLPASSWORD=$vncpass" -Wait
           
-          # 强行配置 VNC 服务用系统权限跑，这样即使没有真实用户登录，也能抓屏
+          # 直接用注册表修改服务属性，避开 sc.exe 参数报错
           $svcReg = "HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver"
-          Set-ItemProperty -Path $svcReg -Name "Type" -Value 16 -ErrorAction SilentlyContinue
-          sc.exe config tvnserver type= interact start= auto obj= "LocalSystem" password= ""
-          Start-Service tvnserver -ErrorAction SilentlyContinue
+          if (Test-Path $svcReg) {
+            Set-ItemProperty -Path $svcReg -Name "ObjectName" -Value "LocalSystem" -Type String -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $svcReg -Name "Start" -Value 2 -Type DWord -ErrorAction SilentlyContinue
+          }
           
+          Start-Service tvnserver -ErrorAction SilentlyContinue
           Write-Host "VNC 配置完成"
 
       - name: 强制启动交互式控制台会话
         shell: pwsh
         run: |
-          # 使用 tscon 配合 tasklist 来将 RDP 会话绑定到 console，代替重启
           Write-Host "检查当前系统会话情况..."
           query session
-          # 尝试把当前会话重定向到控制台
+          # 尝试将当前会话重定向到控制台
           tscon 1 /dest:console 2>&1
           Write-Host "作业会话已重定向到控制台"
 
