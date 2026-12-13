@@ -22,71 +22,51 @@ jobs:
           Start-Sleep -Seconds 5
           Write-Host "Tailscale IP: $(& $ts ip -4)"
 
-      - name: 创建虚拟显示器（解决无显卡黑屏）
+      - name: 安装 UltraVNC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $ProgressPreference = 'SilentlyContinue'
-          # usbmmidd：微软示例虚拟显示器驱动，一条命令加屏
-          $url = "https://github.com/microsoft/usbmmidd/releases/latest/download/usbmmidd_v2.zip"
-          $out = "$env:TEMP\usbmmidd.zip"
+          # 用稳定的镜像地址
+          $url = "https://www.uvnc.eu/download/1409/UltraVNC_1_4_09_X64_Setup.exe"
+          $out = "$env:TEMP\uvnc.exe"
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Expand-Archive -Path $out -DestinationPath "C:\usbmmidd" -Force
-          $d = "C:\usbmmidd"
-          if (Test-Path "$d\deviceinstaller64.exe") {
-            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
-            Start-Sleep -Seconds 3
-            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
-            Write-Host "虚拟显示器已添加"
-          } else {
-            # 可能解压出来的文件名不同，列出目录
-            Write-Host "=== usbmmidd 目录内容 ==="
-            Get-ChildItem $d -Recurse | Select-Object FullName
-          }
+          Write-Host "安装 UltraVNC..."
+          Start-Process $out -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait
+          Start-Sleep -Seconds 5
 
-      - name: 安装 TightVNC
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $ProgressPreference = 'SilentlyContinue'
-          $url = "https://www.tightvnc.com/download/2.8.84/tightvnc-2.8.84-gpl-setup-64bit.msi"
-          $out = "$env:TEMP\vnc.msi"
-          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart ADDLOCAL=Server SET_USEVNCAUTHENTICATION=1 VALUE_OF_USEVNCAUTHENTICATION=1 SET_PASSWORD=0" -Wait
-
-      - name: 配置 TightVNC 密码并启动
+      - name: 设置密码并启动
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $vncpass = "${{ secrets.VNC_PASS }}"
-          if ($vncpass.Length -gt 8) { $vncpass = $vncpass.Substring(0, 8) }
           
-          # 服务账户改为 LocalSystem、自动启动
-          $svcReg = "HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver"
-          if (Test-Path $svcReg) {
-            Set-ItemProperty -Path $svcReg -Name "ObjectName" -Value "LocalSystem" -Type String
-            Set-ItemProperty -Path $svcReg -Name "Start" -Value 2 -Type DWord
+          # 定位 winvnc.exe（UltraVNC 固定装在这里）
+          $paths = @(
+            "C:\Program Files\uvnc bvba\UltraVNC\winvnc.exe",
+            "C:\Program Files (x86)\uvnc bvba\UltraVNC\winvnc.exe"
+          )
+          $winvnc = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          
+          if (-not $winvnc) {
+            Write-Host "=== 搜索 winvnc.exe ==="
+            $winvnc = Get-ChildItem "C:\Program Files","C:\Program Files (x86)" -Recurse -Filter "winvnc.exe" -ErrorAction SilentlyContinue |
+                      Select-Object -First 1 -ExpandProperty FullName
           }
           
-          # 生成 TightVNC 加密密码并写入注册表
-          $enc = [byte[]]::new(8)
-          for ($i = 0; $i -lt $vncpass.Length; $i++) {
-            $enc[7 - $i] = [byte]([int][char]$vncpass[$i] -band 0x7F)
+          if ($winvnc) {
+            Write-Host "winvnc 路径: $winvnc"
+            # 关键：用 -password 明文传密码，UltraVNC 内部自动加密
+            Start-Process $winvnc -ArgumentList "-run -password `"$vncpass`"" -WindowStyle Hidden
+            Write-Host "已启动 UltraVNC，密码已设置"
+          } else {
+            Write-Host "ERROR: 未找到 winvnc.exe"
           }
-          $keyPath = "HKLM:\SOFTWARE\TightVNC\Server"
-          if (-not (Test-Path $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
-          Set-ItemProperty -Path $keyPath -Name "Password" -Value $enc -Type Binary
-          Set-ItemProperty -Path $keyPath -Name "PasswordViewOnly" -Value $enc -Type Binary
-          Set-ItemProperty -Path $keyPath -Name "UseVncAuthentication" -Value 1 -Type DWord
-          Set-ItemProperty -Path $keyPath -Name "RfbPort" -Value 5900 -Type DWord
-          Set-ItemProperty -Path $keyPath -Name "AcceptRfbConnections" -Value 1 -Type DWord
-          
-          Restart-Service tvnserver -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 3
           
           # 放行防火墙
           New-NetFirewallRule -DisplayName "VNC 5900" -Direction Inbound -Protocol TCP -LocalPort 5900 -Action Allow 2>&1 | Out-Null
           
+          Start-Sleep -Seconds 4
           Write-Host "=== 5900 端口 ==="
           netstat -an | Select-String "5900"
 
