@@ -24,102 +24,69 @@ jobs:
           $out = "$env:TEMP\ts.msi"
           Write-Host "下载 Tailscale..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Write-Host "静默安装 Tailscale..."
           Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart" -Wait
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           if (-not (Test-Path $ts)) { throw "Tailscale 安装失败" }
-          Write-Host "Tailscale 已安装"
 
       - name: 加入 Tailnet
         shell: pwsh
         run: |
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           $key = "${{ secrets.TS_AUTHKEY }}"
-          Write-Host "authkey 长度: $($key.Length)"
           & $ts up --authkey=$key --hostname=band10-ws --accept-routes=false
           Start-Sleep -Seconds 5
           $ips = & $ts ip -4
           Write-Host "本机 Tailscale IP: $ips"
 
-      - name: 安装 TightVNC 并配置
+      - name: 下载并安装 TigerVNC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $ProgressPreference = 'SilentlyContinue'
-          $url = "https://www.tightvnc.com/download/2.8.84/tightvnc-2.8.84-gpl-setup-64bit.msi"
-          $out = "$env:TEMP\vnc.msi"
-          Write-Host "下载 TightVNC..."
+          # TigerVNC 官方 exe 安装包
+          $url = "https://sourceforge.net/projects/tigervnc/files/stable/1.13.1/tigervnc64-1.13.1.exe/download"
+          $out = "$env:TEMP\tigervnc.exe"
+          Write-Host "下载 TigerVNC..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          
-          Write-Host "安装 TightVNC（先不设密码）..."
-          Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart ADDLOCAL=Server SET_USEVNCAUTHENTICATION=1 VALUE_OF_USEVNCAUTHENTICATION=1 SET_PASSWORD=0" -Wait
-          
+          Write-Host "静默安装 TigerVNC..."
+          Start-Process $out -ArgumentList "/S" -Wait
+          Write-Host "TigerVNC 安装完成"
+
+      - name: 配置 TigerVNC 密码并启动服务
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
           $vncpass = "${{ secrets.VNC }}"
           if ($vncpass.Length -gt 8) { $vncpass = $vncpass.Substring(0, 8) }
-          Write-Host "准备写入 VNC 密码，长度: $($vncpass.Length)"
+          Write-Host "设置 VNC 密码，长度: $($vncpass.Length)"
           
-          # 强行修改服务账户并启动
-          $svcReg = "HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver"
-          if (Test-Path $svcReg) {
-            Set-ItemProperty -Path $svcReg -Name "ObjectName" -Value "LocalSystem" -Type String -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $svcReg -Name "Start" -Value 2 -Type DWord -ErrorAction SilentlyContinue
-          }
+          $vncDir = "C:\Program Files\TigerVNC"
+          # 使用 TigerVNC 自带的 vncpasswd 工具生成密码文件
+          $passFile = "C:\Windows\System32\config\systemprofile\AppData\Roaming\TigerVNC\passwd"
+          $dir = Split-Path $passFile
+          if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
           
-          # 生成 TightVNC 的加密密码并直接写入注册表
-          $plain = $vncpass
-          $enc = [byte[]]::new(8)
-          for ($i = 0; $i -lt $plain.Length; $i++) {
-            $enc[7 - $i] = [byte]([int][char]$plain[$i] -band 0x7F)
-          }
-          $hex = ($enc | ForEach-Object { $_.ToString("X2") }) -join ""
-          Write-Host "加密后的注册表值: $hex"
+          # 把密码写入临时文本，然后用 vncpasswd 加密
+          $vncpass | Out-File -FilePath "$env:TEMP\vncpass.txt" -Encoding ASCII
+          & "$vncDir\vncpasswd.exe" -f "$env:TEMP\vncpass.txt" | Set-Content -Path $passFile -Encoding Byte
           
-          $keyPath = "HKLM:\SOFTWARE\TightVNC\Server"
-          if (-not (Test-Path $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
-          
-          Set-ItemProperty -Path $keyPath -Name "Password" -Value $enc -Type Binary
-          Set-ItemProperty -Path $keyPath -Name "PasswordViewOnly" -Value $enc -Type Binary
-          Set-ItemProperty -Path $keyPath -Name "UseVncAuthentication" -Value 1 -Type DWord
-          Set-ItemProperty -Path $keyPath -Name "RfbPort" -Value 5900 -Type DWord
-          Set-ItemProperty -Path $keyPath -Name "AcceptRfbConnections" -Value 1 -Type DWord
-          
-          Write-Host "注册表密码写入完毕，重启服务..."
-          Restart-Service tvnserver -ErrorAction SilentlyContinue
-          Write-Host "VNC 配置完成"
-
-      - name: 强制启动交互式控制台会话
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          Write-Host "检查当前系统会话情况..."
-          query session
-          $activeId = (query session | Select-String "console\s+runneradmin\s+(\d+)\s+Active").Matches.Groups[1].Value
-          if ($activeId) {
-            Write-Host "发现活动控制台会话 ID: $activeId，尝试重定向..."
-            tscon $activeId /dest:console 2>&1
-          } else {
-            Write-Host "未发现活动控制台会话，跳过重定向。"
-          }
-          Write-Host "控制台会话准备完毕。"
-
-      - name: 校验服务并输出地址
-        shell: pwsh
-        run: |
-          Write-Host "=== 启动 VNC 服务 ==="
+          # 配置 TigerVNC 服务允许无桌面连接（也可以后续加虚拟显示器）
+          Write-Host "启动 TigerVNC 服务..."
           Start-Service tvnserver -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
           
-          Write-Host "=== VNC 服务状态 ==="
+          # 确保 5900 端口在监听
+          netstat -an | Select-String "5900"
+
+      - name: 检查监听状态及输出 IP
+        shell: pwsh
+        run: |
+          Write-Host "=== 服务状态 ==="
           Get-Service tvnserver | Format-Table -AutoSize
-          
-          Write-Host "=== 监听端口 ==="
+          Write-Host "=== 5900 端口 ==="
           $port = netstat -an | Select-String "5900"
-          if ($port) {
-            Write-Host $port
-          } else {
-            Write-Host "警告: 5900 端口未监听！"
-          }
-          
+          if ($port) { Write-Host $port } else { Write-Host "未监听 5900 端口" }
+          Write-Host "=== 当前会话 ==="
+          query session
           Write-Host "=== Tailscale IP ==="
           & "C:\Program Files\Tailscale\tailscale.exe" ip -4
 
