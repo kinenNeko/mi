@@ -22,23 +22,19 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
           $out = "$env:TEMP\ts.msi"
-          Write-Host "下载 Tailscale..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
           Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart" -Wait
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           if (-not (Test-Path $ts)) { throw "Tailscale 安装失败" }
-          Write-Host "Tailscale 已安装"
 
       - name: 加入 Tailnet
         shell: pwsh
         run: |
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           $key = "${{ secrets.TS_AUTHKEY }}"
-          Write-Host "authkey 长度: $($key.Length)"
           & $ts up --authkey=$key --hostname=band10-ws --accept-routes=false
           Start-Sleep -Seconds 5
-          $ips = & $ts ip -4
-          Write-Host "本机 Tailscale IP: $ips"
+          Write-Host "Tailscale IP: $(& $ts ip -4)"
 
       - name: 安装 TigerVNC
         shell: pwsh
@@ -47,41 +43,51 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $url = "https://sourceforge.net/projects/tigervnc/files/stable/1.13.1/tigervnc64-1.13.1.exe/download"
           $out = "$env:TEMP\tigervnc.exe"
-          Write-Host "下载 TigerVNC..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
           Start-Process $out -ArgumentList "/S" -Wait
           Write-Host "TigerVNC 已安装"
 
-      - name: 设置 VNC 密码并启动
+      - name: 设置密码并启动 VNC 服务
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $vncpass = "${{ secrets.VNC_PASS }}"
-          Write-Host "VNC 密码长度: $($vncpass.Length)"
-          
-          # 生成密码文件（TigerVNC 用户态用这个，服务态也用这个）
           $vncDir = "C:\Program Files\TigerVNC"
-          $passFile = "C:\Users\runneradmin\vnc.passwd"
+          $passFile = "C:\Program Files\TigerVNC\vnc.passwd"
           
-          # 用管道喂密码给 vncpasswd（两次输入确认）
           ($vncpass + "`n" + $vncpass + "`n") | & "$vncDir\vncpasswd.exe" "$passFile"
+          Write-Host "密码文件已生成"
           
-          # 启动 winvnc（用户态，直接抓当前 runneradmin 桌面）
-          Start-Process "$vncDir\winvnc.exe" -ArgumentList "-PasswordFile `"$passFile`" -SecurityTypes VncAuth -rfbport 5900" -WindowStyle Hidden
+          $reg = "HKLM:\SOFTWARE\TigerVNC\WinVNC4"
+          if (-not (Test-Path $reg)) { New-Item -Path $reg -Force | Out-Null }
+          Set-ItemProperty -Path $reg -Name "PasswordFile" -Value $passFile -Type String
+          Set-ItemProperty -Path $reg -Name "SecurityTypes" -Value "VncAuth" -Type String
+          Set-ItemProperty -Path $reg -Name "RFBPort" -Value 5900 -Type String
           
-          Start-Sleep -Seconds 5
+          Write-Host "启动 VNC 服务..."
+          Start-Service tvnserver -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+          
+          if (-not (netstat -an | Select-String "5900")) {
+            Write-Host "服务未监听，直接跑 winvnc..."
+            Start-Process "$vncDir\winvnc.exe" -ArgumentList "-service -PasswordFile `"$passFile`" -SecurityTypes VncAuth" -WindowStyle Hidden
+            Start-Sleep -Seconds 5
+          }
+          
+          # 放行防火墙
+          New-NetFirewallRule -DisplayName "VNC 5900" -Direction Inbound -Protocol TCP -LocalPort 5900 -Action Allow 2>&1 | Out-Null
+          
           Write-Host "=== 5900 端口状态 ==="
           netstat -an | Select-String "5900"
 
-      - name: 输出连接信息并保活
+      - name: 保活
         shell: pwsh
         run: |
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           $ips = & $ts ip -4
           Write-Host "==================================================="
-          Write-Host "VNC 已就绪"
-          Write-Host "地址: $ips :5900"
-          Write-Host "密码: 你 Secret VNC_PASS 里设置的那个"
+          Write-Host "VNC 就绪: $ips :5900"
+          Write-Host "密码: VNC_PASS 里的值"
           Write-Host "==================================================="
           while ($true) {
             Start-Sleep -Seconds 30
