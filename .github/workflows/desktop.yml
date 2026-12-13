@@ -7,79 +7,20 @@ jobs:
   desktop:
     runs-on: windows-latest
     timeout-minutes: 340
-
     steps:
-      - name: 安装 Tailscale
-        shell: pwsh
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
-          $out = "$env:TEMP\ts.msi"
-          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart" -Wait
-          $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          & $ts up --authkey="${{ secrets.TS_AUTHKEY }}" --hostname=band10-ws --accept-routes=false
-          Start-Sleep -Seconds 5
-          Write-Host "Tailscale IP: $(& $ts ip -4)"
+      - name: 启动远程桌面
+        uses: doocs/remote-desktop@v1
+        with:
+          # 走 VNC（默认其实是 RDP，改成 VNC 你能用手机 VNC 客户端连）
+          type: vnc
+          # 可选：锁定分辨率，适配手环表盘制作
+          resolution: 1920x1080
 
-      - name: 安装 UltraVNC
+      - name: 保活（保持运行，让桌面一直在线）
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Continue"
-          $ProgressPreference = 'SilentlyContinue'
-          # 用稳定的镜像地址
-          $url = "https://www.uvnc.eu/download/1409/UltraVNC_1_4_09_X64_Setup.exe"
-          $out = "$env:TEMP\uvnc.exe"
-          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Write-Host "安装 UltraVNC..."
-          Start-Process $out -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait
-          Start-Sleep -Seconds 5
-
-      - name: 设置密码并启动
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $vncpass = "${{ secrets.VNC_PASS }}"
-          
-          # 定位 winvnc.exe（UltraVNC 固定装在这里）
-          $paths = @(
-            "C:\Program Files\uvnc bvba\UltraVNC\winvnc.exe",
-            "C:\Program Files (x86)\uvnc bvba\UltraVNC\winvnc.exe"
-          )
-          $winvnc = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
-          
-          if (-not $winvnc) {
-            Write-Host "=== 搜索 winvnc.exe ==="
-            $winvnc = Get-ChildItem "C:\Program Files","C:\Program Files (x86)" -Recurse -Filter "winvnc.exe" -ErrorAction SilentlyContinue |
-                      Select-Object -First 1 -ExpandProperty FullName
-          }
-          
-          if ($winvnc) {
-            Write-Host "winvnc 路径: $winvnc"
-            # 关键：用 -password 明文传密码，UltraVNC 内部自动加密
-            Start-Process $winvnc -ArgumentList "-run -password `"$vncpass`"" -WindowStyle Hidden
-            Write-Host "已启动 UltraVNC，密码已设置"
-          } else {
-            Write-Host "ERROR: 未找到 winvnc.exe"
-          }
-          
-          # 放行防火墙
-          New-NetFirewallRule -DisplayName "VNC 5900" -Direction Inbound -Protocol TCP -LocalPort 5900 -Action Allow 2>&1 | Out-Null
-          
-          Start-Sleep -Seconds 4
-          Write-Host "=== 5900 端口 ==="
-          netstat -an | Select-String "5900"
-
-      - name: 保活
-        shell: pwsh
-        run: |
-          $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          $ips = & $ts ip -4
-          Write-Host "==================================================="
-          Write-Host "VNC 就绪: $ips :5900"
-          Write-Host "密码: VNC_PASS"
-          Write-Host "==================================================="
+          Write-Host "远程桌面已就绪，请查看上方日志中的连接信息"
           while ($true) {
             Start-Sleep -Seconds 30
-            Write-Host "保活中... $(Get-Date -Format 'HH:mm:ss')"
+            Write-Host "保持运行中... $(Get-Date -Format 'HH:mm:ss')"
           }
