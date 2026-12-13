@@ -9,75 +9,85 @@ jobs:
     timeout-minutes: 340
 
     steps:
-      - name: 显示环境信息
-        shell: pwsh
-        run: |
-          Write-Host "CPU: $env:NUMBER_OF_PROCESSORS"
-          Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption)"
-
       - name: 安装 Tailscale
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
           $ProgressPreference = 'SilentlyContinue'
           $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
           $out = "$env:TEMP\ts.msi"
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
           Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart" -Wait
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          if (-not (Test-Path $ts)) { throw "Tailscale 安装失败" }
-
-      - name: 加入 Tailnet
-        shell: pwsh
-        run: |
-          $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          $key = "${{ secrets.TS_AUTHKEY }}"
-          & $ts up --authkey=$key --hostname=band10-ws --accept-routes=false
+          & $ts up --authkey="${{ secrets.TS_AUTHKEY }}" --hostname=band10-ws --accept-routes=false
           Start-Sleep -Seconds 5
           Write-Host "Tailscale IP: $(& $ts ip -4)"
 
-      - name: 安装 TigerVNC
+      - name: 创建虚拟显示器（解决无显卡黑屏）
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $ProgressPreference = 'SilentlyContinue'
-          $url = "https://sourceforge.net/projects/tigervnc/files/stable/1.13.1/tigervnc64-1.13.1.exe/download"
-          $out = "$env:TEMP\tigervnc.exe"
+          # usbmmidd：微软示例虚拟显示器驱动，一条命令加屏
+          $url = "https://github.com/microsoft/usbmmidd/releases/latest/download/usbmmidd_v2.zip"
+          $out = "$env:TEMP\usbmmidd.zip"
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Start-Process $out -ArgumentList "/S" -Wait
-          Write-Host "TigerVNC 已安装"
+          Expand-Archive -Path $out -DestinationPath "C:\usbmmidd" -Force
+          $d = "C:\usbmmidd"
+          if (Test-Path "$d\deviceinstaller64.exe") {
+            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
+            Start-Sleep -Seconds 3
+            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
+            Write-Host "虚拟显示器已添加"
+          } else {
+            # 可能解压出来的文件名不同，列出目录
+            Write-Host "=== usbmmidd 目录内容 ==="
+            Get-ChildItem $d -Recurse | Select-Object FullName
+          }
 
-      - name: 设置密码并启动 VNC 服务
+      - name: 安装 TightVNC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $ProgressPreference = 'SilentlyContinue'
+          $url = "https://www.tightvnc.com/download/2.8.84/tightvnc-2.8.84-gpl-setup-64bit.msi"
+          $out = "$env:TEMP\vnc.msi"
+          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
+          Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart ADDLOCAL=Server SET_USEVNCAUTHENTICATION=1 VALUE_OF_USEVNCAUTHENTICATION=1 SET_PASSWORD=0" -Wait
+
+      - name: 配置 TightVNC 密码并启动
         shell: pwsh
         run: |
           $ErrorActionPreference = "Continue"
           $vncpass = "${{ secrets.VNC_PASS }}"
-          $vncDir = "C:\Program Files\TigerVNC"
-          $passFile = "C:\Program Files\TigerVNC\vnc.passwd"
+          if ($vncpass.Length -gt 8) { $vncpass = $vncpass.Substring(0, 8) }
           
-          ($vncpass + "`n" + $vncpass + "`n") | & "$vncDir\vncpasswd.exe" "$passFile"
-          Write-Host "密码文件已生成"
-          
-          $reg = "HKLM:\SOFTWARE\TigerVNC\WinVNC4"
-          if (-not (Test-Path $reg)) { New-Item -Path $reg -Force | Out-Null }
-          Set-ItemProperty -Path $reg -Name "PasswordFile" -Value $passFile -Type String
-          Set-ItemProperty -Path $reg -Name "SecurityTypes" -Value "VncAuth" -Type String
-          Set-ItemProperty -Path $reg -Name "RFBPort" -Value 5900 -Type String
-          
-          Write-Host "启动 VNC 服务..."
-          Start-Service tvnserver -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 3
-          
-          if (-not (netstat -an | Select-String "5900")) {
-            Write-Host "服务未监听，直接跑 winvnc..."
-            Start-Process "$vncDir\winvnc.exe" -ArgumentList "-service -PasswordFile `"$passFile`" -SecurityTypes VncAuth" -WindowStyle Hidden
-            Start-Sleep -Seconds 5
+          # 服务账户改为 LocalSystem、自动启动
+          $svcReg = "HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver"
+          if (Test-Path $svcReg) {
+            Set-ItemProperty -Path $svcReg -Name "ObjectName" -Value "LocalSystem" -Type String
+            Set-ItemProperty -Path $svcReg -Name "Start" -Value 2 -Type DWord
           }
+          
+          # 生成 TightVNC 加密密码并写入注册表
+          $enc = [byte[]]::new(8)
+          for ($i = 0; $i -lt $vncpass.Length; $i++) {
+            $enc[7 - $i] = [byte]([int][char]$vncpass[$i] -band 0x7F)
+          }
+          $keyPath = "HKLM:\SOFTWARE\TightVNC\Server"
+          if (-not (Test-Path $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
+          Set-ItemProperty -Path $keyPath -Name "Password" -Value $enc -Type Binary
+          Set-ItemProperty -Path $keyPath -Name "PasswordViewOnly" -Value $enc -Type Binary
+          Set-ItemProperty -Path $keyPath -Name "UseVncAuthentication" -Value 1 -Type DWord
+          Set-ItemProperty -Path $keyPath -Name "RfbPort" -Value 5900 -Type DWord
+          Set-ItemProperty -Path $keyPath -Name "AcceptRfbConnections" -Value 1 -Type DWord
+          
+          Restart-Service tvnserver -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
           
           # 放行防火墙
           New-NetFirewallRule -DisplayName "VNC 5900" -Direction Inbound -Protocol TCP -LocalPort 5900 -Action Allow 2>&1 | Out-Null
           
-          Write-Host "=== 5900 端口状态 ==="
+          Write-Host "=== 5900 端口 ==="
           netstat -an | Select-String "5900"
 
       - name: 保活
@@ -87,7 +97,7 @@ jobs:
           $ips = & $ts ip -4
           Write-Host "==================================================="
           Write-Host "VNC 就绪: $ips :5900"
-          Write-Host "密码: VNC_PASS 里的值"
+          Write-Host "密码: VNC_PASS"
           Write-Host "==================================================="
           while ($true) {
             Start-Sleep -Seconds 30
