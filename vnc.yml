@@ -1,0 +1,26 @@
+name: Band10 Desktop
+
+on:
+  workflow_dispatch:
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 340
+    steps:
+      - name: 启动远程桌面
+        uses: doocs/remote-desktop@v1
+        with:
+          # 走 VNC（默认其实是 RDP，改成 VNC 你能用手机 VNC 客户端连）
+          type: vnc
+          # 可选：锁定分辨率，适配手环表盘制作
+          resolution: 1920x1080
+
+      - name: 保活（保持运行，让桌面一直在线）
+        shell: pwsh
+        run: |
+          Write-Host "远程桌面已就绪，请查看上方日志中的连接信息"
+          while ($true) {
+            Start-Sleep -Seconds 30
+            Write-Host "保持运行中... $(Get-Date -Format 'HH:mm:ss')"
+          }
