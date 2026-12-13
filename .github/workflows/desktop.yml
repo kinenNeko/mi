@@ -10,12 +10,6 @@ jobs:
     steps:
       - name: 启动远程桌面
         uses: doocs/remote-desktop@v1
-
       - name: 保活
         shell: pwsh
-        run: |
-          Write-Host "远程桌面已就绪，查看上方日志"
-          while ($true) {
-            Start-Sleep -Seconds 30
-            Write-Host "保持运行中..."
-          }
+        run: while ($true) { Start-Sleep -Seconds 30; Write-Host "保持运行" }
