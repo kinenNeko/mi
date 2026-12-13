@@ -66,20 +66,39 @@ jobs:
 
       - name: 强制启动交互式控制台会话
         shell: pwsh
+        continue-on-error: true
         run: |
           Write-Host "检查当前系统会话情况..."
           query session
-          # 尝试将当前会话重定向到控制台
-          tscon 1 /dest:console 2>&1
-          Write-Host "作业会话已重定向到控制台"
+          # 动态获取当前处于 Active 状态的 console 会话 ID
+          $activeId = (query session | Select-String "console\s+runneradmin\s+(\d+)\s+Active").Matches.Groups[1].Value
+          
+          if ($activeId) {
+            Write-Host "发现活动控制台会话 ID: $activeId，尝试重定向..."
+            tscon $activeId /dest:console 2>&1
+          } else {
+            Write-Host "未发现活动控制台会话，跳过重定向。"
+          }
+          Write-Host "控制台会话准备完毕。"
 
       - name: 校验服务并输出地址
         shell: pwsh
         run: |
+          Write-Host "=== 启动 VNC 服务 ==="
+          Start-Service tvnserver -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          
           Write-Host "=== VNC 服务状态 ==="
           Get-Service tvnserver | Format-Table -AutoSize
+          
           Write-Host "=== 监听端口 ==="
-          netstat -an | Select-String "5900"
+          $port = netstat -an | Select-String "5900"
+          if ($port) {
+            Write-Host $port
+          } else {
+            Write-Host "警告: 5900 端口未监听！"
+          }
+          
           Write-Host "=== Tailscale IP ==="
           & "C:\Program Files\Tailscale\tailscale.exe" ip -4
 
