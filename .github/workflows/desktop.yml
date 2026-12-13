@@ -56,24 +56,35 @@ jobs:
           
           $vncpass = "${{ secrets.VNC }}"
           if ($vncpass.Length -gt 8) { $vncpass = $vncpass.Substring(0, 8) }
-          Write-Host "VNC 密码长度: $($vncpass.Length)"
+          Write-Host "准备写入 VNC 密码，长度: $($vncpass.Length)"
           
+          # 强行修改服务账户并启动
           $svcReg = "HKLM:\SYSTEM\CurrentControlSet\Services\tvnserver"
           if (Test-Path $svcReg) {
             Set-ItemProperty -Path $svcReg -Name "ObjectName" -Value "LocalSystem" -Type String -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $svcReg -Name "Start" -Value 2 -Type DWord -ErrorAction SilentlyContinue
           }
           
-          $vncExe = "C:\Program Files\TightVNC\tvnserver.exe"
-          if (Test-Path $vncExe) {
-            & $vncExe -controlservice -setpass $vncpass
-            & $vncExe -controlapp -setpass $vncpass
-            Write-Host "密码设置完成"
-          } else {
-            Write-Host "未找到 tvnserver.exe"
+          # 生成 TightVNC 的加密密码并直接写入注册表
+          $plain = $vncpass
+          $enc = [byte[]]::new(8)
+          for ($i = 0; $i -lt $plain.Length; $i++) {
+            $enc[7 - $i] = [byte]([int][char]$plain[$i] -band 0x7F)
           }
+          $hex = ($enc | ForEach-Object { $_.ToString("X2") }) -join ""
+          Write-Host "加密后的注册表值: $hex"
           
-          Start-Service tvnserver -ErrorAction SilentlyContinue
+          $keyPath = "HKLM:\SOFTWARE\TightVNC\Server"
+          if (-not (Test-Path $keyPath)) { New-Item -Path $keyPath -Force | Out-Null }
+          
+          Set-ItemProperty -Path $keyPath -Name "Password" -Value $enc -Type Binary
+          Set-ItemProperty -Path $keyPath -Name "PasswordViewOnly" -Value $enc -Type Binary
+          Set-ItemProperty -Path $keyPath -Name "UseVncAuthentication" -Value 1 -Type DWord
+          Set-ItemProperty -Path $keyPath -Name "RfbPort" -Value 5900 -Type DWord
+          Set-ItemProperty -Path $keyPath -Name "AcceptRfbConnections" -Value 1 -Type DWord
+          
+          Write-Host "注册表密码写入完毕，重启服务..."
+          Restart-Service tvnserver -ErrorAction SilentlyContinue
           Write-Host "VNC 配置完成"
 
       - name: 强制启动交互式控制台会话
