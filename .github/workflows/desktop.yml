@@ -9,129 +9,43 @@ jobs:
     timeout-minutes: 340
 
     steps:
-      - name: 显示环境信息
+      - name: 安装 Tailscale 并加入
         shell: pwsh
         run: |
-          Write-Host "CPU: $env:NUMBER_OF_PROCESSORS"
-          Write-Host "OS: $((Get-CimInstance Win32_OperatingSystem).Caption)"
-
-      - name: 安装 Tailscale
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
           $ProgressPreference = 'SilentlyContinue'
           $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
           $out = "$env:TEMP\ts.msi"
-          Write-Host "下载 Tailscale..."
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
           Start-Process msiexec.exe -ArgumentList "/i `"$out`" /qn /norestart" -Wait
-          $ts = "C:\Program Files\Tailscale\tailscale.exe"
-          if (-not (Test-Path $ts)) { throw "Tailscale 安装失败" }
-
-      - name: 加入 Tailnet
-        shell: pwsh
-        run: |
           $ts = "C:\Program Files\Tailscale\tailscale.exe"
           $key = "${{ secrets.TS_AUTHKEY }}"
           & $ts up --authkey=$key --hostname=band10-ws --accept-routes=false
           Start-Sleep -Seconds 5
-          $ips = & $ts ip -4
-          Write-Host "本机 Tailscale IP: $ips"
+          Write-Host "Tailscale IP: $(& $ts ip -4)"
 
-      - name: 创建虚拟显示器
+      - name: 下载并运行 Utterly VNC
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Continue"
           $ProgressPreference = 'SilentlyContinue'
-          # 下载 usbmmidd 虚拟显示器工具
-          $url = "https://github.com/itsmikewang/usbmmidd-v2/raw/main/usbmmidd_v2.zip"
-          $out = "$env:TEMP\usbmmidd.zip"
-          Write-Host "下载虚拟显示器工具..."
+          # Utterly 是一个超轻量 VNC 服务端，单文件，密码命令行直传
+          $url = "https://github.com/utterly/utterly/releases/latest/download/utterly-windows-amd64.exe"
+          $out = "C:\utterly.exe"
           Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Expand-Archive -Path $out -DestinationPath "C:\usbmmidd" -Force
-          # 添加一个虚拟显示器
-          $d = "C:\usbmmidd"
-          if (Test-Path "$d\deviceinstaller64.exe") {
-            # 先启用驱动
-            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
-            Start-Sleep -Seconds 2
-            # 添加显示器（参数是添加的显示器数量）
-            & "$d\deviceinstaller64.exe" enableidd 1 2>&1
-          } else {
-            Write-Host "usbmmidd 文件缺失，用备选方案"
-          }
-          Write-Host "虚拟显示器创建完成"
-
-      - name: 安装 UltraVNC
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $ProgressPreference = 'SilentlyContinue'
-          $url = "https://www.uvnc.com/downloads/ultravnc/146-download-ultravnc-1409-x64.html"
-          $out = "$env:TEMP\uvnc.exe"
-          Write-Host "下载 UltraVNC..."
-          Invoke-WebRequest -Uri $url -OutFile $out -TimeoutSec 180
-          Write-Host "静默安装 UltraVNC..."
-          Start-Process $out -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait
-          Write-Host "UltraVNC 安装完成"
-
-      - name: 配置 UltraVNC 密码并启动
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
           $vncpass = "${{ secrets.VNC }}"
-          if ($vncpass.Length -gt 8) { $vncpass = $vncpass.Substring(0, 8) }
-          Write-Host "设置 UltraVNC 密码，长度: $($vncpass.Length)"
-          
-          # UltraVNC 的密码存在 ini 文件里，用明文即可（它内部会加密）
-          $ini = "C:\Program Files\uvnc bvba\UltraVNC\ultravnc.ini"
-          $dir = Split-Path $ini
-          if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-          
-          # 直接写一个简单的 ini，密码用 passwd 字段
-          @"
-          [admin]
-          UseRegistry=0
-          passwd=$vncpass
-          [Permissions]
-          [ultravnc]
-          passwd=$vncpass
-          passwd2=$vncpass
-          "@ | Set-Content -Path $ini -Encoding ASCII
-          
-          # 启动 UltraVNC 服务（服务名通常是 uvnc_service）
-          $svc = Get-Service | Where-Object { $_.Name -like "*vnc*" }
-          if ($svc) {
-            Start-Service $svc.Name -ErrorAction SilentlyContinue
-            Write-Host "已启动服务: $($svc.Name)"
-          } else {
-            Write-Host "未找到 VNC 服务，尝试直接启动 winvnc"
-            Start-Process "C:\Program Files\uvnc bvba\UltraVNC\winvnc.exe" -ArgumentList "-run"
-          }
-          
-          Start-Sleep -Seconds 3
+          # 后台启动 Utterly，监听 5900，密码直传
+          Start-Process $out -ArgumentList "-listen", "5900", "-password", $vncpass -WindowStyle Hidden
+          Start-Sleep -Seconds 5
           netstat -an | Select-String "5900"
 
-      - name: 输出连接信息
+      - name: 保活
         shell: pwsh
         run: |
-          Write-Host "=== 5900 端口 ==="
-          $port = netstat -an | Select-String "5900"
-          if ($port) { Write-Host $port } else { Write-Host "未监听 5900" }
-          Write-Host "=== 会话 ==="
-          query session
-          Write-Host "=== Tailscale IP ==="
-          & "C:\Program Files\Tailscale\tailscale.exe" ip -4
-
-      - name: 保活（等待你连接）
-        shell: pwsh
-        run: |
-          $ips = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          $ips = & $ts ip -4
           Write-Host "==================================================="
-          Write-Host "电脑已就绪，请使用 VNC 客户端连接"
-          Write-Host "地址: $ips :5900"
+          Write-Host "VNC 就绪，地址: $ips :5900"
           Write-Host "==================================================="
           while ($true) {
             Start-Sleep -Seconds 30
-            Write-Host "保活中... $(Get-Date -Format 'HH:mm:ss')"
+            Write-Host "保活中..."
           }
