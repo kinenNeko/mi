@@ -12,4 +12,4 @@ jobs:
         uses: doocs/remote-desktop@v1
       - name: 保活
         shell: pwsh
-        run: while ($true) { Start-Sleep -Seconds 30; Write-Host "保持运行" }
+        run: ping -t 127.0.0.1
